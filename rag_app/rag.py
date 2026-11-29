@@ -25,6 +25,10 @@ from databricks.sdk import WorkspaceClient
 # ---------------------------------------------------------------------------
 INDEX_NAME   = os.getenv("RAG_INDEX_NAME", "humanoid_robotics.silver.doc_chunks_index")
 LLM_ENDPOINT = os.getenv("RAG_LLM_ENDPOINT", "databricks-gpt-oss-120b")
+# Upper limit on generated tokens. gpt-oss is a reasoning model: reasoning and answer share this
+# budget. 1500 cut off long answers (RAG eval, Q10). It is a ceiling, not a cost: billing counts
+# the tokens actually generated.
+MAX_OUTPUT_TOKENS = int(os.getenv("RAG_MAX_TOKENS", "4000"))
 # Defaults chosen by the RAG evaluation (datasets/eval/rag/, 2026-11-28):
 #   top_k 5 -> 10: recall@10 0.96 vs recall@5 0.82 (retrieval run 20261127_1314)
 #   cap 2: cap 1 had the best recall but sent only one chunk per document, so answers in
@@ -52,6 +56,12 @@ COMPANY_TYPE_MEANINGS = {
 }
 
 NO_ANSWER = "I couldn't find this in the indexed documents."
+INCOMPLETE_NOTE = ("\n\n_(The answer may be incomplete because the model reached its output limit. "
+                   "Please try again.)_")
+
+
+class GenerationError(RuntimeError):
+    """The LLM returned no usable answer (e.g. it ran out of output tokens while reasoning)."""
 
 
 def is_no_answer(text: str) -> bool:
@@ -101,6 +111,8 @@ class RagAnswer:
     sources: list[Source] = field(default_factory=list)
     chunks: list[Chunk] = field(default_factory=list)   # everything retrieved (for debugging/eval)
     raw_answer: str = ""                      # LLM output before citation formatting
+    finish_reason: str = ""                   # "stop" = finished, "length" = hit MAX_OUTPUT_TOKENS
+    completion_tokens: int | None = None      # tokens generated (reasoning + answer), from usage
 
 
 # ---------------------------------------------------------------------------
@@ -317,7 +329,8 @@ Rules:
 - Answer in English, concisely (a short paragraph or a few bullet points)."""
 
 PROMPTS = {"v1": _PROMPT_V1, "v2": _PROMPT_V2, "v3": _PROMPT_V3}
-DEFAULT_PROMPT_VERSION = "v2"      # v2: over-refusal 3/26 -> 1/26, correct refusals kept at 4/4
+DEFAULT_PROMPT_VERSION = "v3"      # v1 -> v2: over-refusal 3/26 -> 1/26; v2 -> v3: role lists 20/25 -> 25/25
+                                   # names, over-refusal 1/30, correct refusals 4/4 (run 20261129_1248)
 SYSTEM_PROMPT = PROMPTS[DEFAULT_PROMPT_VERSION]
 
 
@@ -359,14 +372,19 @@ def _message_text(content) -> str:
     return "".join(parts)
 
 
-def generate(messages: list[dict]) -> str:
-    """Call the LLM serving endpoint (chat format) through the same Databricks client."""
+def generate(messages: list[dict]) -> tuple[str, str, int | None]:
+    """Call the LLM serving endpoint (chat format) through the same Databricks client.
+    Returns (answer text, finish_reason, completion_tokens)."""
     response = get_client().api_client.do(
         "POST",
         f"/serving-endpoints/{LLM_ENDPOINT}/invocations",
-        body={"messages": messages, "temperature": 0.0, "max_tokens": 1500},
+        body={"messages": messages, "temperature": 0.0, "max_tokens": MAX_OUTPUT_TOKENS},
     )
-    return _message_text(response["choices"][0]["message"]["content"]).strip()
+    choice = response["choices"][0]
+    text = _message_text(choice["message"]["content"]).strip()
+    finish_reason = choice.get("finish_reason") or ""
+    completion_tokens = (response.get("usage") or {}).get("completion_tokens")
+    return text, finish_reason, completion_tokens
 
 
 # ---------------------------------------------------------------------------
@@ -439,14 +457,22 @@ def answer_question(question: str,
     if not chunks:
         return RagAnswer(question=question, answer=NO_ANSWER + hint)
 
-    raw = generate(build_prompt(question, chunks, prompt_version))
+    raw, finish_reason, completion_tokens = generate(build_prompt(question, chunks, prompt_version))
+    if not raw:
+        # Silent failure seen in the eval: all tokens went into reasoning, no answer text came back
+        reason = ("the model reached its output limit"
+                  if finish_reason == "length" else f"the model returned no text (finish_reason={finish_reason or 'unknown'})")
+        raise GenerationError(f"The answer could not be generated because {reason}. Please try again.")
     answer, sources = format_citations(raw, chunks)
     if is_no_answer(answer):
         # The LLM found nothing useful in the retrieved chunks: the filters may be the reason
         answer = NO_ANSWER + hint
         sources = []
+    elif finish_reason == "length":
+        answer += INCOMPLETE_NOTE        # cut off mid-answer: say so instead of showing it as complete
     return RagAnswer(question=question, answer=answer, sources=sources,
-                     chunks=chunks, raw_answer=raw)
+                     chunks=chunks, raw_answer=raw,
+                     finish_reason=finish_reason, completion_tokens=completion_tokens)
 
 
 def _filter_hint(company_id, year_from, source_types, company_type) -> str:
@@ -489,6 +515,8 @@ def _print_result(result: RagAnswer, show_chunks: bool) -> None:
             print(f"       Companies: {c.companies_info}")
         print("\n=== Raw LLM answer ===\n")
         print(result.raw_answer)
+        print(f"\n(finish_reason={result.finish_reason or '-'}, "
+              f"completion_tokens={result.completion_tokens}, max={MAX_OUTPUT_TOKENS})")
 
 
 def main() -> None:

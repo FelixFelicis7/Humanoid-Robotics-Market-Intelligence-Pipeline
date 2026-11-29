@@ -115,6 +115,8 @@ def main() -> None:
             "answer": result.answer,
             "raw_answer": result.raw_answer,
             "refused": "Y" if rag.is_no_answer(result.answer) else "N",
+            "finish_reason": result.finish_reason,
+            "completion_tokens": result.completion_tokens if result.completion_tokens is not None else "",
             "cited_doc_ids": " ".join(cited),
             "retrieved_doc_ids": " ".join(retrieved),
             "retrieved_chunk_ids": " ".join(c.chunk_id for c in result.chunks),
@@ -126,7 +128,8 @@ def main() -> None:
             "run_error": error,
             **{col: "" for col in GRADING_COLUMNS},
         })
-        print(f"{q['question_id']}  refused={rows[-1]['refused']}  cited={rows[-1]['cited_doc_ids'] or '-'}"
+        flag = "" if rows[-1]["finish_reason"] in ("stop", "") else f"  finish={rows[-1]['finish_reason']}"
+        print(f"{q['question_id']}  refused={rows[-1]['refused']}  cited={rows[-1]['cited_doc_ids'] or '-'}{flag}"
               f"{'  ERROR ' + error if error else ''}", file=sys.stderr)
 
     args.out_dir.mkdir(parents=True, exist_ok=True)
@@ -144,6 +147,7 @@ def main() -> None:
     print(f"should refuse: {sum(r['refused'] == 'Y' for r in refuse)}/{len(refuse)} refused")
     print(f"should answer: {sum(r['refused'] == 'Y' for r in answerable)}/{len(answerable)} refused (over-refusal)")
     print(f"errors: {sum(bool(r['run_error']) for r in rows)}")
+    print(f"cut off (finish_reason=length): {sum(r['finish_reason'] == 'length' for r in rows)}")
     print(f"-> {out_path}")
 
 

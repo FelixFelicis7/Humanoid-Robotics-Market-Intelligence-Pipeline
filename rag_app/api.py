@@ -16,7 +16,7 @@ from dataclasses import asdict
 from fastapi import FastAPI, HTTPException
 
 from rag_app.filter_options import get_filter_options
-from rag_app.rag import answer_question
+from rag_app.rag import GenerationError, answer_question
 from rag_app.schemas import AskRequest, AskResponse, ChunkOut, FilterOptions, SourceOut
 
 logger = logging.getLogger("rag_app.api")
@@ -59,6 +59,10 @@ def ask(req: AskRequest) -> AskResponse:
             source_types=req.source_types,
             company_type=req.company_type,
         )
+    except GenerationError as exc:
+        # The LLM returned no answer text; the message is written for the end user
+        logger.warning("Empty LLM answer: %s", exc)
+        raise HTTPException(status_code=502, detail=str(exc)) from exc
     except Exception as exc:
         # e.g. endpoint stopped, index not ready, not logged in to Databricks
         logger.exception("RAG pipeline failed")
