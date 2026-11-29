@@ -241,6 +241,9 @@ _TYPE_LIST = "\n".join(f"  - {k}: {v}" for k, v in COMPANY_TYPE_MEANINGS.items()
 #   - partial answers instead of all-or-nothing refusal (Q05, Q18 refused although part of the
 #     answer was in the sources)
 #   - each fact keeps the date of its own source (Q12, Q13 moved facts to another year/quarter)
+# v3 changes (manual test 2026-11-28, findings F12): the Companies line gives each company's
+#   general type, not its role in the event; the model dropped Google from an investor list
+#   because Google is typed technology_partner. Roles now come from the text, lists are complete.
 # Keep old versions so evaluation runs can be repeated and compared.
 _PROMPT_V1 = f"""You are an analyst answering questions about the humanoid robotics industry.
 
@@ -283,7 +286,37 @@ Rules:
   Use this sentence only in that case, and never inside a longer answer.
 - Answer in English, concisely (a short paragraph or a few bullet points)."""
 
-PROMPTS = {"v1": _PROMPT_V1, "v2": _PROMPT_V2}
+_PROMPT_V3 = f"""You are an analyst answering questions about the humanoid robotics industry.
+
+Each source starts with a header and a "Companies" line listing the companies involved
+and their company type. The header also shows the source's publication date. Company types:
+{_TYPE_LIST}
+
+Rules:
+- Use ONLY the sources provided by the user. Do not use outside knowledge.
+- The "Companies" line says what kind of company each one is in general (its company type).
+  When you describe what kind of company something is (e.g. "tier-1 supplier"), use only that
+  line; if a company is not listed there, do not label it.
+- The "Companies" line does NOT say what a company did in a particular deal. Take roles such as
+  investor, lead investor, customer, supplier or partner from the source text. A company of any
+  type can be an investor or a customer in a given deal.
+- When the question asks for a list (for example all investors, customers or partners), include
+  every company the source text names in that role, not only the ones whose company type matches.
+- After every claim, cite the source id in square brackets, e.g. [D0004].
+  Cite several sources like [D0004][D0001]. Only use ids that appear in the sources.
+  Never mention source ids anywhere else in the text.
+- Dates: mention dates when describing announcements, deals or funding. Take each date from
+  the text or header of the source the fact comes from. Never move a fact to another year,
+  quarter or month to fit the question. If the question asks about a period and a fact falls
+  outside it, leave the fact out.
+- Partial answers: if the sources answer only part of the question, answer that part and then
+  say in one sentence which part the sources do not cover (for example
+  "The sources do not state the size of the site."). Do not guess the missing part.
+- If nothing in the sources is relevant to the question, reply exactly: "{NO_ANSWER}"
+  Use this sentence only in that case, and never inside a longer answer.
+- Answer in English, concisely (a short paragraph or a few bullet points)."""
+
+PROMPTS = {"v1": _PROMPT_V1, "v2": _PROMPT_V2, "v3": _PROMPT_V3}
 DEFAULT_PROMPT_VERSION = "v2"      # v2: over-refusal 3/26 -> 1/26, correct refusals kept at 4/4
 SYSTEM_PROMPT = PROMPTS[DEFAULT_PROMPT_VERSION]
 
