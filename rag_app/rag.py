@@ -25,7 +25,18 @@ from databricks.sdk import WorkspaceClient
 # ---------------------------------------------------------------------------
 INDEX_NAME   = os.getenv("RAG_INDEX_NAME", "humanoid_robotics.silver.doc_chunks_index")
 LLM_ENDPOINT = os.getenv("RAG_LLM_ENDPOINT", "databricks-gpt-oss-120b")
-DEFAULT_TOP_K = 5
+# Upper limit on generated tokens. gpt-oss is a reasoning model: reasoning and answer share this
+# budget. 1500 cut off long answers (RAG eval, Q10). It is a ceiling, not a cost: billing counts
+# the tokens actually generated.
+MAX_OUTPUT_TOKENS = int(os.getenv("RAG_MAX_TOKENS", "4000"))
+# Defaults chosen by the RAG evaluation (datasets/eval/rag/, 2026-11-28):
+#   top_k 5 -> 10: recall@10 0.96 vs recall@5 0.82 (retrieval run 20261127_1314)
+#   cap 2: cap 1 had the best recall but sent only one chunk per document, so answers in
+#          another chunk were missed (over-refusal 4/26 vs 3/26 with cap 2)
+DEFAULT_TOP_K = 10
+DEFAULT_MAX_CHUNKS_PER_DOC: int | None = 2      # None = no limit per document
+DEFAULT_QUERY_TYPE = "ANN"                      # "ANN" (vector only) or "HYBRID" (vector + keyword)
+CANDIDATE_POOL = 30                             # chunks fetched before the per-document cap is applied
 
 # Columns returned by the index (must be in columns_to_sync of 01_vector_index)
 RETURN_COLUMNS = [
@@ -45,6 +56,18 @@ COMPANY_TYPE_MEANINGS = {
 }
 
 NO_ANSWER = "I couldn't find this in the indexed documents."
+INCOMPLETE_NOTE = ("\n\n_(The answer may be incomplete because the model reached its output limit. "
+                   "Please try again.)_")
+
+
+class GenerationError(RuntimeError):
+    """The LLM returned no usable answer (e.g. it ran out of output tokens while reasoning)."""
+
+
+def is_no_answer(text: str) -> bool:
+    """True when an answer is the fixed 'not found' reply (possibly followed by the filter hint).
+    A partial answer that only mentions a gap elsewhere in the text does not count."""
+    return text.strip().startswith(NO_ANSWER.rstrip("."))
 
 
 # ---------------------------------------------------------------------------
@@ -88,6 +111,8 @@ class RagAnswer:
     sources: list[Source] = field(default_factory=list)
     chunks: list[Chunk] = field(default_factory=list)   # everything retrieved (for debugging/eval)
     raw_answer: str = ""                      # LLM output before citation formatting
+    finish_reason: str = ""                   # "stop" = finished, "length" = hit MAX_OUTPUT_TOKENS
+    completion_tokens: int | None = None      # tokens generated (reasoning + answer), from usage
 
 
 # ---------------------------------------------------------------------------
@@ -129,22 +154,25 @@ def _to_int(value) -> int | None:
         return None
 
 
-def retrieve(question: str,
-             top_k: int = DEFAULT_TOP_K,
-             company_id: str | None = None,
-             year_from: int | None = None,
-             source_types: list[str] | None = None,
-             company_type: str | None = None) -> list[Chunk]:
-    """Ask the vector index for the top_k chunks closest to the question.
-    The index embeds the question with the same model used for the chunks."""
+def search_index(question: str,
+                 num_results: int,
+                 company_id: str | None = None,
+                 year_from: int | None = None,
+                 source_types: list[str] | None = None,
+                 company_type: str | None = None,
+                 query_type: str = DEFAULT_QUERY_TYPE) -> list[Chunk]:
+    """Ask the vector index for the num_results chunks closest to the question, best first.
+    The index embeds the question with the same model used for the chunks.
+    query_type: "ANN" = vector similarity only, "HYBRID" = vector + keyword match."""
     filters = build_filters(company_id, year_from, source_types, company_type)
 
     response = get_client().vector_search_indexes.query_index(
         index_name=INDEX_NAME,
         columns=RETURN_COLUMNS,
         query_text=question,
-        num_results=top_k,
+        num_results=num_results,
         filters_json=json.dumps(filters) if filters else None,
+        query_type=query_type,
     )
 
     # Response is a table: column names in the manifest, rows in data_array.
@@ -180,12 +208,56 @@ def retrieve(question: str,
     return chunks
 
 
+def select_chunks(candidates: list[Chunk],
+                  top_k: int,
+                  max_chunks_per_doc: int | None = None) -> list[Chunk]:
+    """Keep the best top_k chunks from a ranked candidate list.
+    With max_chunks_per_doc set, a document can fill at most that many of the
+    top_k places, so one long document cannot crowd the others out."""
+    if max_chunks_per_doc is None:
+        return candidates[:top_k]
+    selected: list[Chunk] = []
+    per_doc: dict[str, int] = {}
+    for chunk in candidates:                # best first
+        if per_doc.get(chunk.doc_id, 0) >= max_chunks_per_doc:
+            continue
+        per_doc[chunk.doc_id] = per_doc.get(chunk.doc_id, 0) + 1
+        selected.append(chunk)
+        if len(selected) == top_k:
+            break
+    return selected
+
+
+def retrieve(question: str,
+             top_k: int = DEFAULT_TOP_K,
+             company_id: str | None = None,
+             year_from: int | None = None,
+             source_types: list[str] | None = None,
+             company_type: str | None = None,
+             max_chunks_per_doc: int | None = DEFAULT_MAX_CHUNKS_PER_DOC,
+             query_type: str = DEFAULT_QUERY_TYPE) -> list[Chunk]:
+    """Search the index, then keep top_k chunks (optionally capped per document).
+    With a cap, a larger pool is fetched first so there is something to choose from."""
+    pool = top_k if max_chunks_per_doc is None else max(top_k, CANDIDATE_POOL)
+    candidates = search_index(question, pool, company_id, year_from,
+                              source_types, company_type, query_type)
+    return select_chunks(candidates, top_k, max_chunks_per_doc)
+
+
 # ---------------------------------------------------------------------------
 # 2. Generate
 # ---------------------------------------------------------------------------
 _TYPE_LIST = "\n".join(f"  - {k}: {v}" for k, v in COMPANY_TYPE_MEANINGS.items())
 
-SYSTEM_PROMPT = f"""You are an analyst answering questions about the humanoid robotics industry.
+# Prompt versions. v1 = evaluation baseline. v2 changes (RAG eval, generation run 20261127_1454_cap2):
+#   - partial answers instead of all-or-nothing refusal (Q05, Q18 refused although part of the
+#     answer was in the sources)
+#   - each fact keeps the date of its own source (Q12, Q13 moved facts to another year/quarter)
+# v3 changes (manual test 2026-11-28, findings F12): the Companies line gives each company's
+#   general type, not its role in the event; the model dropped Google from an investor list
+#   because Google is typed technology_partner. Roles now come from the text, lists are complete.
+# Keep old versions so evaluation runs can be repeated and compared.
+_PROMPT_V1 = f"""You are an analyst answering questions about the humanoid robotics industry.
 
 Each source starts with a header and a "Companies" line listing the companies involved
 and their company type. Company types:
@@ -202,8 +274,68 @@ Rules:
 - If the sources do not contain the answer, reply exactly: "{NO_ANSWER}"
 - Answer in English, concisely (a short paragraph or a few bullet points)."""
 
+_PROMPT_V2 = f"""You are an analyst answering questions about the humanoid robotics industry.
 
-def build_prompt(question: str, chunks: list[Chunk]) -> list[dict]:
+Each source starts with a header and a "Companies" line listing the companies involved
+and their company type. The header also shows the source's publication date. Company types:
+{_TYPE_LIST}
+
+Rules:
+- Use ONLY the sources provided by the user. Do not use outside knowledge.
+- When you say what kind of company something is (e.g. "tier-1 supplier"),
+  use only the "Companies" line. If a company is not listed there, do not label it.
+- After every claim, cite the source id in square brackets, e.g. [D0004].
+  Cite several sources like [D0004][D0001]. Only use ids that appear in the sources.
+  Never mention source ids anywhere else in the text.
+- Dates: mention dates when describing announcements, deals or funding. Take each date from
+  the text or header of the source the fact comes from. Never move a fact to another year,
+  quarter or month to fit the question. If the question asks about a period and a fact falls
+  outside it, leave the fact out.
+- Partial answers: if the sources answer only part of the question, answer that part and then
+  say in one sentence which part the sources do not cover (for example
+  "The sources do not state the size of the site."). Do not guess the missing part.
+- If nothing in the sources is relevant to the question, reply exactly: "{NO_ANSWER}"
+  Use this sentence only in that case, and never inside a longer answer.
+- Answer in English, concisely (a short paragraph or a few bullet points)."""
+
+_PROMPT_V3 = f"""You are an analyst answering questions about the humanoid robotics industry.
+
+Each source starts with a header and a "Companies" line listing the companies involved
+and their company type. The header also shows the source's publication date. Company types:
+{_TYPE_LIST}
+
+Rules:
+- Use ONLY the sources provided by the user. Do not use outside knowledge.
+- The "Companies" line says what kind of company each one is in general (its company type).
+  When you describe what kind of company something is (e.g. "tier-1 supplier"), use only that
+  line; if a company is not listed there, do not label it.
+- The "Companies" line does NOT say what a company did in a particular deal. Take roles such as
+  investor, lead investor, customer, supplier or partner from the source text. A company of any
+  type can be an investor or a customer in a given deal.
+- When the question asks for a list (for example all investors, customers or partners), include
+  every company the source text names in that role, not only the ones whose company type matches.
+- After every claim, cite the source id in square brackets, e.g. [D0004].
+  Cite several sources like [D0004][D0001]. Only use ids that appear in the sources.
+  Never mention source ids anywhere else in the text.
+- Dates: mention dates when describing announcements, deals or funding. Take each date from
+  the text or header of the source the fact comes from. Never move a fact to another year,
+  quarter or month to fit the question. If the question asks about a period and a fact falls
+  outside it, leave the fact out.
+- Partial answers: if the sources answer only part of the question, answer that part and then
+  say in one sentence which part the sources do not cover (for example
+  "The sources do not state the size of the site."). Do not guess the missing part.
+- If nothing in the sources is relevant to the question, reply exactly: "{NO_ANSWER}"
+  Use this sentence only in that case, and never inside a longer answer.
+- Answer in English, concisely (a short paragraph or a few bullet points)."""
+
+PROMPTS = {"v1": _PROMPT_V1, "v2": _PROMPT_V2, "v3": _PROMPT_V3}
+DEFAULT_PROMPT_VERSION = "v3"      # v1 -> v2: over-refusal 3/26 -> 1/26; v2 -> v3: role lists 20/25 -> 25/25
+                                   # names, over-refusal 1/30, correct refusals 4/4 (run 20261129_1248)
+SYSTEM_PROMPT = PROMPTS[DEFAULT_PROMPT_VERSION]
+
+
+def build_prompt(question: str, chunks: list[Chunk],
+                 prompt_version: str = DEFAULT_PROMPT_VERSION) -> list[dict]:
     """Group chunks by document and label each document with its doc_id."""
     by_doc: dict[str, list[Chunk]] = {}
     for c in chunks:                       # keeps retrieval order (best first)
@@ -221,7 +353,7 @@ def build_prompt(question: str, chunks: list[Chunk]) -> list[dict]:
 
     user_message = "Sources:\n\n" + "\n\n---\n\n".join(blocks) + f"\n\nQuestion: {question}"
     return [
-        {"role": "system", "content": SYSTEM_PROMPT},
+        {"role": "system", "content": PROMPTS[prompt_version]},
         {"role": "user", "content": user_message},
     ]
 
@@ -240,14 +372,19 @@ def _message_text(content) -> str:
     return "".join(parts)
 
 
-def generate(messages: list[dict]) -> str:
-    """Call the LLM serving endpoint (chat format) through the same Databricks client."""
+def generate(messages: list[dict]) -> tuple[str, str, int | None]:
+    """Call the LLM serving endpoint (chat format) through the same Databricks client.
+    Returns (answer text, finish_reason, completion_tokens)."""
     response = get_client().api_client.do(
         "POST",
         f"/serving-endpoints/{LLM_ENDPOINT}/invocations",
-        body={"messages": messages, "temperature": 0.0, "max_tokens": 1500},
+        body={"messages": messages, "temperature": 0.0, "max_tokens": MAX_OUTPUT_TOKENS},
     )
-    return _message_text(response["choices"][0]["message"]["content"]).strip()
+    choice = response["choices"][0]
+    text = _message_text(choice["message"]["content"]).strip()
+    finish_reason = choice.get("finish_reason") or ""
+    completion_tokens = (response.get("usage") or {}).get("completion_tokens")
+    return text, finish_reason, completion_tokens
 
 
 # ---------------------------------------------------------------------------
@@ -310,20 +447,32 @@ def answer_question(question: str,
                     company_id: str | None = None,
                     year_from: int | None = None,
                     source_types: list[str] | None = None,
-                    company_type: str | None = None) -> RagAnswer:
-    chunks = retrieve(question, top_k, company_id, year_from, source_types, company_type)
+                    company_type: str | None = None,
+                    max_chunks_per_doc: int | None = DEFAULT_MAX_CHUNKS_PER_DOC,
+                    query_type: str = DEFAULT_QUERY_TYPE,
+                    prompt_version: str = DEFAULT_PROMPT_VERSION) -> RagAnswer:
+    chunks = retrieve(question, top_k, company_id, year_from, source_types, company_type,
+                      max_chunks_per_doc, query_type)
     hint = _filter_hint(company_id, year_from, source_types, company_type)
     if not chunks:
         return RagAnswer(question=question, answer=NO_ANSWER + hint)
 
-    raw = generate(build_prompt(question, chunks))
+    raw, finish_reason, completion_tokens = generate(build_prompt(question, chunks, prompt_version))
+    if not raw:
+        # Silent failure seen in the eval: all tokens went into reasoning, no answer text came back
+        reason = ("the model reached its output limit"
+                  if finish_reason == "length" else f"the model returned no text (finish_reason={finish_reason or 'unknown'})")
+        raise GenerationError(f"The answer could not be generated because {reason}. Please try again.")
     answer, sources = format_citations(raw, chunks)
-    if NO_ANSWER.rstrip(".") in answer:
+    if is_no_answer(answer):
         # The LLM found nothing useful in the retrieved chunks: the filters may be the reason
         answer = NO_ANSWER + hint
         sources = []
+    elif finish_reason == "length":
+        answer += INCOMPLETE_NOTE        # cut off mid-answer: say so instead of showing it as complete
     return RagAnswer(question=question, answer=answer, sources=sources,
-                     chunks=chunks, raw_answer=raw)
+                     chunks=chunks, raw_answer=raw,
+                     finish_reason=finish_reason, completion_tokens=completion_tokens)
 
 
 def _filter_hint(company_id, year_from, source_types, company_type) -> str:
@@ -366,6 +515,8 @@ def _print_result(result: RagAnswer, show_chunks: bool) -> None:
             print(f"       Companies: {c.companies_info}")
         print("\n=== Raw LLM answer ===\n")
         print(result.raw_answer)
+        print(f"\n(finish_reason={result.finish_reason or '-'}, "
+              f"completion_tokens={result.completion_tokens}, max={MAX_OUTPUT_TOKENS})")
 
 
 def main() -> None:
