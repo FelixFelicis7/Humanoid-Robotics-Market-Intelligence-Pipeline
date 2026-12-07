@@ -2,7 +2,7 @@
 
 Version history of the AI extraction prompt used by `ai_query` in `scripts/silver/05_silver_document_extraction.dbquery.ipynb` (`prompt_version` column of `silver.documents_extractions`). There is no standalone `sql/extract/` source folder in this repo today — the prompt and its JSON schema live inside that notebook; this file tracks what changed between versions and why, independent of where the SQL physically lives.
 
-A new version is adopted only after it improves the targeted fields on the evaluation set without regressing other fields, per [`docs/business_rules.md`](../../docs/business_rules.md) rule **BR-AI-07**. Results of that comparison are recorded in [`docs/evaluation.md`](../../docs/evaluation.md).
+A new version is adopted only after it improves the targeted fields on the evaluation set without regressing other fields, per [`docs/business_rules.md`](../../docs/business_rules.md) rule **BR-AI-07**. Results of that comparison are recorded in [`docs/extraction_evaluation.md`](../../docs/extraction_evaluation.md).
 
 ---
 
@@ -25,4 +25,4 @@ Scheduled prompt/schema changes, each tied to a specific rule in `docs/business_
 - **BR-ROLE-04** — add the role definitions from `docs/business_rules.md` §6 directly into the schema/prompt (what `target`, `issuer`, `investor`, `customer`, `supplier`, `partner` mean), to fix the `target`/`issuer` labeling inconsistency on funding recipients tracked as **BR-ROLE-03**.
 - **BR-TECH-04** — restrict the free-text `components` field to concrete parts only (no product names, robot names, or technology-area labels); move product names currently leaking into `components` to a new `product_name` field.
 
-None of these are implemented yet. `prompt_version` in `silver.documents_extractions` will move to `'v2'` once this version ships, and the adoption decision will be recorded here alongside the comparison results in `docs/evaluation.md`.
+None of these are implemented yet. `prompt_version` in `silver.documents_extractions` will move to `'v2'` once this version ships, and the adoption decision will be recorded here alongside the comparison results in `docs/extraction_evaluation.md`.

@@ -15,7 +15,7 @@ Helper columns (computed, not graded):
     expected_missed   expected documents that were not retrieved -> a retrieval error,
                       not a generation error
     cited_unlisted    cited documents that are neither expected nor acceptable -> check them
-The write-up of results goes into docs/evaluation.md (RAG section).
+The write-up of results goes into docs/rag_evaluation.md.
 
 Run from the repo root:
     uv run python datasets/eval/rag/run_generation.py                      # rag.py defaults
