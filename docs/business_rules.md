@@ -10,7 +10,7 @@
 | Owner | Project owner (data & analytics) |
 | Last updated | 2026-10-24 |
 | Applies to | Catalog `humanoid_robotics`: `silver`, `gold`, metric views, Genie space |
-| Related docs | `docs/data_dictionary.md`, `docs/evaluation.md`, `docs/prompt_issues.md`, `genie/instructions.md`, `sql/extract/CHANGELOG.md` |
+| Related docs | `docs/data_dictionary.md`, `docs/extraction_evaluation.md`, `docs/prompt_issues.md`, `genie/instructions.md`, `sql/extract/CHANGELOG.md` |
 
 ---
 
@@ -232,7 +232,7 @@ Value chain classification used in `gold.dim_technology` (seed, 6 fixed values):
 | BR-AI-04 | `silver.documents_extractions` is **append-only** and is never replaced. Each row records `prompt_version`, `model_name`, `extracted_at`, `ai_raw_json`, `ai_error`. | silver 05 | Implemented |
 | BR-AI-05 | Incremental processing: a document is skipped if a successful extraction (`ai_error IS NULL`) already exists for the same `doc_id` and `prompt_version`. Failed extractions are retried automatically. | silver 05 (`NOT EXISTS`) | Implemented |
 | BR-AI-06 | Downstream tables use only the **active prompt version** (currently `v1`), taking the latest successful result per `doc_id`. Switching versions changes three places: the version written, the incremental condition, the view filter. | `silver.v_extractions_parsed` | Implemented |
-| BR-AI-07 | A new prompt version is adopted only after it improves the targeted fields on the 30-document eval set **without regression** on other fields. Results are recorded in `sql/extract/CHANGELOG.md` and `docs/evaluation.md`. | Eval process | Planned |
+| BR-AI-07 | A new prompt version is adopted only after it improves the targeted fields on the 30-document eval set **without regression** on other fields. Results are recorded in `sql/extract/CHANGELOG.md` and `docs/extraction_evaluation.md`. | Eval process | Planned |
 | BR-AI-08 | Summaries are always in English (`summary_en`); company names are output as English standard names, with the original spelling in `name_original`. | Extraction prompt | Implemented |
 | BR-AI-09 | Rules that can be expressed deterministically (date fallback, value normalisation, enumerations) are implemented in SQL, not delegated to the model. AI output is parsed with `try_` functions so a single bad value cannot fail the table. | silver 06 | Implemented |
 | BR-AI-10 | AI functions are run on small samples before full runs, to stay within Free Edition fair-usage limits. | Process | Implemented |

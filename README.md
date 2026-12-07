@@ -136,7 +136,8 @@ scripts/
 docs/
 ├── business_rules.md     single source of truth for business definitions and where each is enforced
 ├── data_dictionary.md    full Silver/Gold schema reference + enumerated values
-├── evaluation.md         AI-extraction evaluation methodology and (pending) results
+├── extraction_evaluation.md  AI-extraction evaluation methodology and (pending) results
+├── rag_evaluation.md         RAG evaluation: retrieval and generation, round v1
 └── prompt_issues.md      running log of known AI-extraction edge cases
 genie/
 └── instructions.md       business rules translated into Genie space instructions
@@ -150,7 +151,8 @@ datasets/
 
 - [`docs/business_rules.md`](docs/business_rules.md) — the authoritative definition of every business concept and metric used across Silver, Gold, the metric views, and Genie, with a status (`Implemented`/`Planned`/`Proposed`/`To verify`) and an enforcement layer for each rule.
 - [`docs/data_dictionary.md`](docs/data_dictionary.md) — full table/column reference for Silver and Gold, plus a consolidated enumerated-values table, readable without Databricks access.
-- [`docs/evaluation.md`](docs/evaluation.md) — how AI-extraction accuracy is measured against the pilot ground truth, and what's pending before real numbers land here.
+- [`docs/rag_evaluation.md`](docs/rag_evaluation.md) — how the RAG app was evaluated (34 questions, retrieval and generation scored separately) and which settings and prompt changes the results led to.
+- [`docs/extraction_evaluation.md`](docs/extraction_evaluation.md) — how AI-extraction accuracy is measured against the pilot ground truth, and what's pending before real numbers land here.
 - [`docs/prompt_issues.md`](docs/prompt_issues.md) — known extraction edge cases (e.g. ambiguous company-name matches, inconsistent role labels) and their status.
 - [`genie/instructions.md`](genie/instructions.md) — the business rules restated as the prose a Genie space needs to answer questions correctly.
 
@@ -159,7 +161,7 @@ datasets/
 This is the first complete version of the pipeline. Shipped as-is rather than delayed for the items below, which are the known next steps:
 
 - **Event de-duplication is a placeholder.** `silver/11_silver_event_dedup.dbquery.ipynb` currently maps each extracted event 1:1 to itself (`fct_events.source_count` is always `1`); real cross-document dedup (same event reported by multiple sources) is planned (`BR-EVT-06`).
-- **No real evaluation numbers yet.** `docs/evaluation.md` defines the methodology and ground truth, but scoring the actual extraction output hasn't been run against it yet — see that file's Results section.
+- **No real evaluation numbers yet.** `docs/extraction_evaluation.md` defines the methodology and ground truth, but scoring the actual extraction output hasn't been run against it yet — see that file's Results section.
 - **No currency conversion.** Monetary measures are native-currency only; always grouped/sliced by `currency` (`BR-AMT`).
 - **No CI/CD or Databricks Asset Bundle yet.** Deployment today is manual notebook execution in the workspace.
 - **No incremental/streaming ingestion.** Bronze layer does full-table overwrite on every run.
