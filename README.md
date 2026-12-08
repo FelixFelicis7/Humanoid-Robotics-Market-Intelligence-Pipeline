@@ -5,6 +5,15 @@
 
 A Databricks data engineering pipeline that turns public news, press releases, and filings about the humanoid robotics industry into structured, queryable, AI-ready market intelligence.
 
+## Demo
+
+
+https://github.com/user-attachments/assets/c82e9f4d-6c54-46b1-bc24-269ccee944b8
+
+
+
+**RAG app demo:** cited answers with source passages, filters, partial answers, refusals, and answers from Chinese sources. Details in [RAG app](#2-ai-on-data--using-ai-to-answer-questions-with-data).
+
 ## Overview
 
 Public announcements about humanoid robotics (funding rounds, partnerships, product launches, production plans, policy moves) arrive as unstructured text scattered across news sites, press releases, and filings. This pipeline ingests that text, uses AI to turn it into structured events, and organizes it into a Gold-layer star schema so both humans (BI/SQL) and AI (Genie Text-to-SQL and a RAG app) can query it reliably.
