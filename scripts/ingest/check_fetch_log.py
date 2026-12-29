@@ -5,7 +5,7 @@ batch is ready to upload (read-only, changes no files).
 Usage (run from the repo root; same arguments as fetch_docs.py):
     uv run python scripts/ingest/check_fetch_log.py <manifest.csv> <output_dir>
 For example:
-    uv run python scripts/ingest/check_fetch_log.py datasets/manifest/manifest.csv datasets/raw
+    uv run python scripts/ingest/check_fetch_log.py datasets/manifest/manifest.csv datasets/raw/text
 
 What it does:
   1. For each manifest document: does the txt exist, how many characters, and what
