@@ -6,7 +6,7 @@ Usage (run from the repo root):
     uv run python scripts/ingest/fetch_docs.py <manifest.csv> <output_dir>
 
 In this project (datasets/raw/ is git-ignored, so raw text never reaches GitHub):
-    uv run python scripts/ingest/fetch_docs.py datasets/manifest/manifest.csv datasets/raw
+    uv run python scripts/ingest/fetch_docs.py datasets/manifest/manifest.csv datasets/raw/text
 
 What it does:
   1. Read each manifest row (doc_id, url, file_name).
