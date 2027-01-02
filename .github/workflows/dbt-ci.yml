@@ -3,13 +3,6 @@
 # dbt-build is a required status check on main: a required check that never
 # runs would block docs-only PRs. Changes outside dbt/ (seeds, scripts) can
 # also affect the dbt tests.
-#
-# AI cost control:
-#   1. clone_ai_tables_from_prod: the AI tables in ci_silver start as SHALLOW
-#      CLONEs of prod, so documents that prod already processed are not sent
-#      to the AI again (no-op if the clones already exist).
-#   2. sample_only: if a PR changes the prompt (new prompt_version), at most
-#      5 documents per run are sent to the AI.
 name: dbt CI
 
 on:
@@ -46,8 +39,5 @@ jobs:
       - name: Check the connection
         run: dbt debug
 
-      - name: Clone prod AI tables into ci_silver (no AI calls)
-        run: dbt run-operation clone_ai_tables_from_prod
-
       - name: Build models and run tests
-        run: "dbt build --vars '{sample_only: true}'"
+        run: dbt build

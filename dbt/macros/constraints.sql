@@ -1,6 +1,5 @@
 {#
-  Informational PK / FK constraints for gold tables (replaces
-  scripts/gold/sql/99_gold_constraints.sql). Used as post-hooks in
+  Informational PK / FK constraints for gold tables. Used as post-hooks in
   models/gold/schema.yml, so they run right after each table is rebuilt.
   Each macro returns ONE statement, because each hook is sent as one query.
 

@@ -1,46 +1,30 @@
 version: 2
 
+# Bronze tables read by the silver models: {{ source('bronze', '<table>') }}.
+# They are written by the notebooks in scripts/bronze, not by dbt.
 sources:
-  # Silver tables that are still built by the Databricks Job, not by dbt:
-  # PySpark notebooks (01, 02, 03). The translation step 03a also stays in the Job,
-  # because notebook 03 reads its output (dbt -> notebook -> dbt is not possible).
-  # Remove a table from this list once its model is migrated into dbt,
-  # and switch its downstream models from source() to ref().
-  # dbt can test sources too: these tests replace part of 12_silver_quality_check.
-  - name: silver_legacy
+  - name: bronze
     database: humanoid_robotics   # catalog
-    schema: silver
+    schema: bronze
     tables:
-      - name: documents
-        description: "One row per document: manifest joined with raw text (03_silver_documents, PySpark)."
-        columns:
-          - name: doc_id
-            data_tests: [unique, not_null]
+      # bronze_structured_data.ipynb
+      - name: humanoids_org_companies
+        description: "HUMANOIDS.ORG companies, one row per company_id."
+      - name: humanoids_org_robots
+        description: "HUMANOIDS.ORG robots, one row per robot_id."
+      - name: mera_robots
+        description: "MERA robots, one row per id."
+      - name: atlas_companies
+        description: "Atlas companies, one row per id."
+      - name: atlas_relationships
+        description: "Atlas supply relationships between two companies, one row per id."
+      - name: hlm_suppliers
+        description: "HLM suppliers, one row per Name + Category."
 
-      - name: documents_clean
-        description: >-
-          Cleaned document text used by the AI steps (03_silver_documents with
-          src_text_cleaning, PySpark).
-        columns:
-          - name: doc_id
-            data_tests: [unique, not_null]
-
-      - name: company
-        description: "Company master data from the seed CSVs (01_silver_companies, PySpark)."
-        columns:
-          - name: company_id
-            # was 12 check 2 (null_ids = 0, distinct_ids = total_rows)
-            data_tests: [unique, not_null]
-          - name: company_name
-            data_tests: [not_null]
-
-      - name: company_alias
-        description: "Alias -> company_id mapping (02_silver_company_alias, PySpark)."
-        columns:
-          - name: company_id
-            data_tests:
-              # was 12 check 6b: every alias points to an existing company
-              - relationships:
-                  arguments:
-                    to: source('silver_legacy', 'company')
-                    field: company_id
+      # bronze_alias.ipynb
+      - name: oem_alias
+        description: "OEM name variants mapped to oem_id, one row per alias."
+      - name: supplier_alias
+        description: "Supplier name variants mapped to supplier_id, one row per alias."
+      - name: component_map
+        description: "Source component names mapped to the standard components."
